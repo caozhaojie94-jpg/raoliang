@@ -1,0 +1,32 @@
+# dependencies
+node_modules/
+.pnpm-store/
+tools/
+
+# build output
+dist/
+release/
+out/
+*.7z
+*.nsis.7z
+*.blockmap
+
+# downloaded models / binaries (see "离线语音" in README)
+vendor/
+
+# local helper scripts (machine-specific paths)
+启动.cmd
+停止.cmd
+开发.cmd
+samples/
+
+# local runtime data
+.chrome-profile/
+.electron-e2e-profile/
+*.log
+
+# editor / OS
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
