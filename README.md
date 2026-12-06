@@ -25,7 +25,7 @@
 
 ## 下载
 
-到 [Releases](https://github.com/) 下载 `RaoLiang-*-x64.zip`，解压到任意文件夹（建议英文路径），双击 `绕梁.exe` 即可，不需要安装、不需要 Node。
+到 [Releases](https://github.com/caozhaojie94-jpg/raoliang/releases) 下载 `RaoLiang-*-x64.zip`，解压到任意文件夹（建议英文路径），双击 `绕梁.exe` 即可，不需要安装、不需要 Node。
 
 > 程序没有数字签名，第一次运行 Windows 可能弹「已保护你的电脑」，点 **更多信息 → 仍要运行**。
 
