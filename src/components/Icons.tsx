@@ -120,3 +120,12 @@ export function FileAudioIcon({ size = 20, className }: IconProps) {
     </svg>
   );
 }
+
+export function SubtitleIcon({ size = 20, className }: IconProps) {
+  return (
+    <svg {...base(size, className)} fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+      <rect x="3" y="4.5" width="18" height="15" rx="3" />
+      <path d="M6.5 14.5h5M13.5 14.5h4M6.5 10.5h3M11.5 10.5h6" />
+    </svg>
+  );
+}

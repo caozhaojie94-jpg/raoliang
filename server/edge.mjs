@@ -73,25 +73,104 @@ function prosodyOptions(rate) {
   return { rate: `${clamped > 0 ? '+' : ''}${clamped}%` };
 }
 
+/** Extract complete JSON objects from a stream of pretty-printed metadata chunks. */
+function parseMetadataObjects(text) {
+  const out = [];
+  let depth = 0;
+  let start = -1;
+  let inString = false;
+  let escape = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (inString) {
+      if (escape) escape = false;
+      else if (ch === '\\') escape = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === '{') {
+      if (depth === 0) start = i;
+      depth += 1;
+    } else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0 && start >= 0) {
+        try {
+          out.push(JSON.parse(text.slice(start, i + 1)));
+        } catch {
+          /* ignore malformed chunk */
+        }
+        start = -1;
+      }
+    }
+  }
+  return out;
+}
+
+function collectWords(metadataText) {
+  const words = [];
+  for (const obj of parseMetadataObjects(metadataText)) {
+    for (const item of obj?.Metadata ?? []) {
+      if (item?.Type !== 'WordBoundary') continue;
+      const data = item.Data ?? {};
+      const text = data.text?.Text ?? '';
+      if (!text) continue;
+      // Offset / Duration are in 100-nanosecond ticks: 1 ms = 10 000 ticks.
+      words.push({
+        t: Math.round((Number(data.Offset) || 0) / 10000),
+        d: Math.round((Number(data.Duration) || 0) / 10000),
+        s: text,
+      });
+    }
+  }
+  return words;
+}
+
+/**
+ * Synthesize one chunk. Returns the MP3 bytes plus the word-boundary timings
+ * (milliseconds, relative to this chunk's audio).
+ */
 function synthesizeChunk(tts, text, rate) {
   return new Promise((resolve, reject) => {
-    let stream;
+    let audioStream;
+    let metadataStream = null;
     try {
-      stream = tts.toStream(escapeXml(text), prosodyOptions(rate)).audioStream;
+      const result = tts.toStream(escapeXml(text), prosodyOptions(rate));
+      audioStream = result.audioStream;
+      metadataStream = result.metadataStream;
     } catch (error) {
       reject(error);
       return;
     }
+
     const buffers = [];
-    stream.on('data', (data) => buffers.push(Buffer.from(data)));
-    stream.on('error', reject);
-    stream.on('close', () => resolve(Buffer.concat(buffers)));
+    audioStream.on('data', (data) => buffers.push(Buffer.from(data)));
+    audioStream.on('error', reject);
+
+    let metaText = '';
+    if (metadataStream) {
+      metadataStream.on('data', (chunk) => {
+        metaText += chunk.toString('utf8');
+      });
+      metadataStream.on('error', () => {
+        /* metadata is best-effort; audio still resolves */
+      });
+    }
+
+    audioStream.on('close', () => {
+      resolve({ audio: Buffer.concat(buffers), words: collectWords(metaText) });
+    });
   });
 }
 
 /**
  * Synthesize text to a single MP3 buffer. Long input is chunked and the
  * resulting MP3 frame sequences are concatenated.
+ *
+ * Returns word timings relative to the concatenated audio. Each chunk's
+ * timings are shifted by the duration of the audio before it (48 kbps CBR =
+ * 6000 bytes per second, i.e. 1 ms = 6 bytes).
  */
 export async function synthesize({ text, voice, rate = 0 }) {
   const chunks = chunkText(text);
@@ -99,11 +178,20 @@ export async function synthesize({ text, voice, rate = 0 }) {
 
   const tts = new MsEdgeTTS({ connectionTimeoutMs: 15000, synthesisTimeoutMs: 120000 });
   const parts = [];
+  const words = [];
+  let offsetMs = 0;
   try {
-    await tts.setMetadata(voice, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
+    await tts.setMetadata(voice, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3, {
+      wordBoundaryEnabled: true,
+      sentenceBoundaryEnabled: false,
+    });
     for (const chunk of chunks) {
-      const audio = await synthesizeChunk(tts, chunk, rate);
+      const { audio, words: chunkWords } = await synthesizeChunk(tts, chunk, rate);
       if (!audio.length) throw new Error('语音服务返回了空音频，请稍后重试');
+      for (const word of chunkWords) {
+        words.push({ t: word.t + offsetMs, d: word.d, s: word.s });
+      }
+      offsetMs += audio.length / 6;
       parts.push(audio);
     }
   } finally {
@@ -113,7 +201,7 @@ export async function synthesize({ text, voice, rate = 0 }) {
       /* ignore */
     }
   }
-  return { audio: Buffer.concat(parts), chunks: chunks.length };
+  return { audio: Buffer.concat(parts), chunks: chunks.length, words };
 }
 
 let voiceCache = { at: 0, voices: [] };

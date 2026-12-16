@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Clip } from '../lib/types';
 import { formatBytes, formatDate, formatDuration, rateLabel } from '../lib/format';
-import { DownloadIcon, FileAudioIcon, PauseIcon, PlayIcon, SearchIcon, TrashIcon } from './Icons';
+import { DownloadIcon, FileAudioIcon, PauseIcon, PlayIcon, SearchIcon, SubtitleIcon, TrashIcon } from './Icons';
 
 interface HistoryListProps {
   clips: Clip[];
@@ -12,6 +12,9 @@ interface HistoryListProps {
   onDownload: (clip: Clip) => void;
   onDelete: (clip: Clip) => void;
   onClear: () => void;
+  onVideo: (clip: Clip) => void;
+  videoReady: boolean;
+  videoBusyId: string | null;
 }
 
 export function HistoryList({
@@ -23,6 +26,9 @@ export function HistoryList({
   onDownload,
   onDelete,
   onClear,
+  onVideo,
+  videoReady,
+  videoBusyId,
 }: HistoryListProps) {
   const [query, setQuery] = useState('');
   const [confirmClear, setConfirmClear] = useState(false);
@@ -109,6 +115,17 @@ export function HistoryList({
               </button>
 
               <div className="clip__actions">
+                {videoReady && (
+                  <button
+                    type="button"
+                    onClick={() => onVideo(clip)}
+                    disabled={Boolean(videoBusyId)}
+                    aria-label="导出字幕视频"
+                    title={videoBusyId === clip.id ? '正在生成字幕视频…' : '导出带字幕的 MP4 视频'}
+                  >
+                    <SubtitleIcon size={17} />
+                  </button>
+                )}
                 <button type="button" onClick={() => onDownload(clip)} aria-label="下载" title="下载 MP3">
                   <DownloadIcon size={17} />
                 </button>

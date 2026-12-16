@@ -22,6 +22,7 @@
 | 历史音频 | 存在 IndexedDB，可搜索、重播、下载、删除；相同文本自动复用缓存 |
 | 外观 | 跟随系统 / 浅色 / 深色，右上角切换，记住选择 |
 | 托盘 | 关闭窗口最小化到托盘、右键退出 |
+| 字幕视频 | 历史音频每行多一个字幕按钮：导出 720×1280 竖屏 MP4，字幕烧录在画面里，手机相册/微信直接能看（在线按词对齐，离线按句估算） |
 
 ## 下载
 
@@ -47,6 +48,14 @@ pnpm piper        # 下载 piper.exe + zh_CN-huayan 模型到 vendor/piper
 
 没有 `vendor/piper` 时，离线模式会自动回退到 Windows 自带的 SAPI 语音（慧慧），功能可用但音质一般。
 
+导出字幕视频需要 ffmpeg（约 105 MB，同样不进 Git）：
+
+```bash
+pnpm ffmpeg       # 下载 ffmpeg.exe 到 vendor/ffmpeg
+```
+
+没有它时历史里不会出现字幕按钮，其余功能不受影响。
+
 ## 项目结构
 
 ```
@@ -55,6 +64,8 @@ server/          本地 HTTP 服务：/api/tts、/api/voices、/api/engines
   edge.mjs        在线语音：Edge Read Aloud，长文本分片
   piper-tts.mjs   离线语音：Piper，处理中文路径 / stdout 文本模式等坑
   system-tts.mjs  SAPI 兜底
+  timeline.mjs    字幕时间轴：词边界 → 分句字幕；无时间戳时按字数估算
+  video.mjs       调 ffmpeg 把字幕烧进 720×1280 MP4
 src/             React 界面（无 UI 框架，手写 iOS 风格 CSS）
 scripts/         dev / e2e / 健康检查 / 图标生成 / 离线引擎下载
 brand, public, build  图标与品牌资源

@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url';
 import { LIMITS, listVoices, synthesize } from './edge.mjs';
 import { isPiperAvailable, listPiperVoices, synthesizeOffline } from './piper-tts.mjs';
 import { isSapiAvailable, listSapiVoices, synthesizeSapi } from './system-tts.mjs';
+import { buildCues } from './timeline.mjs';
+import { isVideoAvailable, renderSubtitleVideo } from './video.mjs';
 
 async function synthesizeLocal({ text, voice, rate }) {
   if (await isPiperAvailable()) return synthesizeOffline({ text, voice, rate });
@@ -44,13 +46,13 @@ function sendJson(res, status, payload) {
   res.end(body);
 }
 
-function readBody(req) {
+function readBody(req, limit = MAX_BODY_BYTES) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
     req.on('data', (chunk) => {
       size += chunk.length;
-      if (size > MAX_BODY_BYTES) {
+      if (size > limit) {
         reject(Object.assign(new Error('请求体过大'), { status: 413 }));
         req.destroy();
         return;
@@ -60,6 +62,37 @@ function readBody(req) {
     req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
     req.on('error', reject);
   });
+}
+
+/** Duration in ms of a WAV buffer (data chunk size / byte rate). */
+function wavDurationMs(buffer) {
+  try {
+    let offset = 12;
+    let byteRate = 0;
+    let dataSize = 0;
+    while (offset + 8 <= buffer.length) {
+      const id = buffer.toString('latin1', offset, offset + 4);
+      const size = buffer.readUInt32LE(offset + 4);
+      if (id === 'fmt ') byteRate = buffer.readUInt32LE(offset + 16);
+      if (id === 'data') {
+        dataSize = size;
+        break;
+      }
+      offset += 8 + size + (size % 2);
+    }
+    if (byteRate > 0 && dataSize > 0) return Math.round((dataSize / byteRate) * 1000);
+  } catch {
+    /* ignore */
+  }
+  return 0;
+}
+
+function audioDurationMs(audio, mime, words) {
+  if (/wav/i.test(mime)) return wavDurationMs(audio);
+  // Edge returns 48 kbps CBR MP3: 6000 bytes per second -> 1 ms = 6 bytes.
+  const byBytes = Math.round(audio.length / 6);
+  const byWords = Array.isArray(words) && words.length ? Math.max(...words.map((w) => (w.t ?? 0) + (w.d ?? 0))) : 0;
+  return Math.max(byBytes, byWords);
 }
 
 async function withTimeout(promise, ms) {
@@ -120,12 +153,28 @@ async function handleTts(req, res) {
         : await withTimeout(synthesize({ text, voice, rate }), SYNTH_TIMEOUT_MS);
     const { audio, chunks } = result;
     const mime = result.mime ?? 'audio/mpeg';
+    const durationMs = audioDurationMs(audio, mime, result.words);
+
+    if (payload?.includeTimings) {
+      const { cues, source } = buildCues({ text, durationMs, words: result.words });
+      sendJson(res, 200, {
+        audio: audio.toString('base64'),
+        mime,
+        durationMs,
+        cues,
+        timingSource: source,
+      });
+      console.log(`[tts] ${text.length} chars, ${chunks} chunk(s), ${(audio.length / 1024).toFixed(1)} KB, ${cues.length} cues (${source}) in ${Date.now() - started} ms`);
+      return;
+    }
+
     res.writeHead(200, {
       'Content-Type': mime,
       'Content-Length': audio.length,
       'Cache-Control': 'no-store',
       'X-Tts-Chunks': String(chunks),
       'X-Tts-Ms': String(Date.now() - started),
+      'X-Tts-Duration-Ms': String(durationMs),
     });
     res.end(audio);
     console.log(`[tts] ${text.length} chars, ${chunks} chunk(s), ${(audio.length / 1024).toFixed(1)} KB in ${Date.now() - started} ms`);
@@ -164,6 +213,78 @@ async function handleVoices(res, engine) {
   } catch (error) {
     console.error('[voices] failed:', error instanceof Error ? error.message : error);
     sendJson(res, 502, { error: '音色列表获取失败' });
+  }
+}
+
+async function handleVideo(req, res) {
+  let payload;
+  try {
+    payload = JSON.parse(await readBody(req, 96 * 1024 * 1024));
+  } catch (error) {
+    const status = error?.status ?? 400;
+    sendJson(res, status, { error: status === 413 ? '音频太大，无法导出视频' : '请求格式不正确' });
+    return;
+  }
+
+  const audio = typeof payload?.audio === 'string' ? Buffer.from(payload.audio, 'base64') : Buffer.alloc(0);
+  if (!audio.length) {
+    sendJson(res, 400, { error: '缺少音频数据' });
+    return;
+  }
+
+  const text = typeof payload?.text === 'string' ? payload.text : '';
+  const durationMs = Number(payload?.durationMs) || 0;
+  let cues = Array.isArray(payload?.cues)
+    ? payload.cues.filter(
+        (c) =>
+          c &&
+          typeof c.text === 'string' &&
+          c.text.trim() &&
+          Number.isFinite(c.start) &&
+          Number.isFinite(c.end) &&
+          c.end > c.start,
+      )
+    : [];
+
+  if (!cues.length) {
+    let dur = durationMs;
+    if (!dur) {
+      const built = buildCues({ text, durationMs: 0, words: null });
+      cues = built.cues;
+      dur = cues.length ? cues[cues.length - 1].end : 0;
+    } else {
+      cues = buildCues({ text, durationMs: dur, words: null }).cues;
+    }
+    if (!dur) {
+      sendJson(res, 400, { error: '缺少文本或时长，无法生成字幕' });
+      return;
+    }
+    console.warn('[video] no cues supplied, estimated from text length');
+  }
+
+  const started = Date.now();
+  try {
+    const mp4 = await renderSubtitleVideo({
+      audio,
+      mime: typeof payload?.mime === 'string' ? payload.mime : '',
+      cues,
+      durationMs: durationMs || cues[cues.length - 1].end,
+      header: '绕梁 · 语音字幕',
+      headerMs: durationMs || cues[cues.length - 1].end,
+    });
+    res.writeHead(200, {
+      'Content-Type': 'video/mp4',
+      'Content-Length': mp4.length,
+      'Cache-Control': 'no-store',
+      'X-Video-Cues': String(cues.length),
+      'X-Video-Ms': String(Date.now() - started),
+    });
+    res.end(mp4);
+    console.log(`[video] ${cues.length} cues, ${(audio.length / 1024).toFixed(0)} KB audio -> ${(mp4.length / 1024).toFixed(0)} KB mp4 in ${Date.now() - started} ms`);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.error('[video] failed:', message);
+    sendJson(res, 500, { error: '视频生成失败', detail: message });
   }
 }
 
@@ -220,7 +341,7 @@ export function createAppServer({ distDir = DEFAULT_DIST, quiet = false } = {}) 
         }
         if (req.method === 'GET' && url === '/api/engines') {
           const piper = await isPiperAvailable();
-          sendJson(res, 200, { edge: true, offline: piper || isSapiAvailable() });
+          sendJson(res, 200, { edge: true, offline: piper || isSapiAvailable(), video: isVideoAvailable() });
           return;
         }
         if (req.method === 'GET' && url === '/api/voices') {
@@ -230,6 +351,10 @@ export function createAppServer({ distDir = DEFAULT_DIST, quiet = false } = {}) 
         }
         if (req.method === 'POST' && url === '/api/tts') {
           await handleTts(req, res);
+          return;
+        }
+        if (req.method === 'POST' && url === '/api/video') {
+          await handleVideo(req, res);
           return;
         }
         if (url.startsWith('/api/')) {

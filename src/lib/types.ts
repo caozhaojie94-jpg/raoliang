@@ -7,6 +7,13 @@ export interface Voice {
 
 export type Engine = 'edge' | 'offline';
 
+/** One subtitle line; start/end are milliseconds from the beginning of the audio. */
+export interface Cue {
+  start: number;
+  end: number;
+  text: string;
+}
+
 export interface Clip {
   id: string;
   /** Cache key: hash of text + voice + rate, so repeated requests reuse audio. */
@@ -19,6 +26,8 @@ export interface Clip {
   duration: number;
   mime: string;
   engine: Engine;
+  /** Subtitle timeline captured at synthesis time (absent on older clips). */
+  cues?: Cue[];
   blob: Blob;
 }
 

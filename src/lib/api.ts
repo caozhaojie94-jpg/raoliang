@@ -1,4 +1,4 @@
-import type { Engine, Voice } from './types';
+import type { Cue, Engine, Voice } from './types';
 
 interface TtsError {
   error?: string;
@@ -7,6 +7,13 @@ interface TtsError {
 export interface EngineAvailability {
   edge: boolean;
   offline: boolean;
+  video?: boolean;
+}
+
+export interface SynthResult {
+  blob: Blob;
+  cues: Cue[];
+  durationMs: number;
 }
 
 async function readError(response: Response): Promise<string> {
@@ -36,17 +43,66 @@ export async function fetchVoices(engine: Engine): Promise<Voice[]> {
   return data.voices;
 }
 
-export async function synthesize(text: string, voice: string, rate: number, engine: Engine): Promise<Blob> {
+function base64ToBlob(base64: string, type: string): Blob {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+  return new Blob([bytes], { type });
+}
+
+export async function blobToBase64(blob: Blob): Promise<string> {
+  const buffer = await blob.arrayBuffer();
+  const bytes = new Uint8Array(buffer);
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+/**
+ * Synthesize speech and capture the subtitle timeline in one round-trip.
+ * The server answers with JSON: { audio (base64), mime, durationMs, cues }.
+ */
+export async function synthesize(text: string, voice: string, rate: number, engine: Engine): Promise<SynthResult> {
   const response = await fetch('/api/tts', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ text, voice, rate, engine }),
+    body: JSON.stringify({ text, voice, rate, engine, includeTimings: true }),
+  });
+  if (!response.ok) throw new Error(await readError(response));
+
+  const data = (await response.json()) as { audio: string; mime?: string; durationMs?: number; cues?: Cue[] };
+  if (!data.audio) throw new Error('语音服务返回了空音频');
+  const type = data.mime || (engine === 'offline' ? 'audio/wav' : 'audio/mpeg');
+  return {
+    blob: base64ToBlob(data.audio, type),
+    cues: Array.isArray(data.cues) ? data.cues : [],
+    durationMs: Number(data.durationMs) || 0,
+  };
+}
+
+/** Ask the local server to burn the subtitle timeline into a portrait MP4. */
+export async function renderSubtitleVideo(
+  clip: { text: string; duration: number; mime: string; cues?: Cue[]; blob: Blob },
+): Promise<Blob> {
+  const audio = await blobToBase64(clip.blob);
+  const response = await fetch('/api/video', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      audio,
+      mime: clip.mime,
+      text: clip.text,
+      durationMs: Math.round((clip.duration || 0) * 1000),
+      cues: clip.cues ?? [],
+    }),
   });
   if (!response.ok) throw new Error(await readError(response));
   const buffer = await response.arrayBuffer();
-  if (!buffer.byteLength) throw new Error('语音服务返回了空音频');
-  const type = response.headers.get('content-type') ?? (engine === 'offline' ? 'audio/wav' : 'audio/mpeg');
-  return new Blob([buffer], { type });
+  if (!buffer.byteLength) throw new Error('视频服务返回了空文件');
+  return new Blob([buffer], { type: 'video/mp4' });
 }
 
 /** Stable cache key for a (text, engine, voice, rate) tuple. */

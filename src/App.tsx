@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Clip, Engine, Voice } from './lib/types';
-import { cacheKey, fetchEngines, fetchVoices, synthesize } from './lib/api';
+import { cacheKey, fetchEngines, fetchVoices, renderSubtitleVideo, synthesize } from './lib/api';
 import {
   clearClips,
   deleteClip,
@@ -50,6 +50,8 @@ export default function App() {
   const [theme, setTheme] = useState<ThemeMode>(readTheme);
   const [engine, setEngine] = useState<Engine>(() => readStored(STORAGE_KEYS.engine, 'edge' as Engine, (raw) => (raw === 'offline' ? 'offline' : 'edge')));
   const [offlineReady, setOfflineReady] = useState(false);
+  const [videoReady, setVideoReady] = useState(false);
+  const [videoBusyId, setVideoBusyId] = useState<string | null>(null);
   const [voice, setVoice] = useState(() => readStored(STORAGE_KEYS.voice, DEFAULT_VOICE, String));
   const [rate, setRate] = useState(() => readStored(STORAGE_KEYS.rate, 0, (raw) => Number(raw) || 0));
   const [loop, setLoop] = useState(() => readStored(STORAGE_KEYS.loop, true, (raw) => raw !== 'false'));
@@ -92,7 +94,10 @@ export default function App() {
   }, [theme]);
 
   useEffect(() => {
-    void fetchEngines().then((info) => setOfflineReady(info.offline));
+    void fetchEngines().then((info) => {
+      setOfflineReady(info.offline);
+      setVideoReady(Boolean(info.video));
+    });
   }, []);
 
   useEffect(() => {
@@ -254,7 +259,8 @@ export default function App() {
         notify('这段文本之前生成过，直接复用本地音频');
         return;
       }
-      const blob = await synthesize(content, voice, rate, engine);
+      const synth = await synthesize(content, voice, rate, engine);
+      const blob = synth.blob;
       const clip: Clip = {
         id: crypto.randomUUID(),
         key,
@@ -263,9 +269,10 @@ export default function App() {
         rate,
         createdAt: Date.now(),
         size: blob.size,
-        duration: 0,
+        duration: synth.durationMs ? synth.durationMs / 1000 : 0,
         mime: blob.type || (engine === 'offline' ? 'audio/wav' : 'audio/mpeg'),
         engine,
+        cues: synth.cues.length ? synth.cues : undefined,
         blob,
       };
       await putClip(clip);
@@ -301,6 +308,38 @@ export default function App() {
     anchor.remove();
     window.setTimeout(() => URL.revokeObjectURL(url), 1500);
   }, []);
+
+  /** Render a portrait MP4 with burned-in subtitles and save it. */
+  const exportVideo = useCallback(
+    async (clip: Clip) => {
+      if (videoBusyId) return;
+      setVideoBusyId(clip.id);
+      notify('正在生成字幕视频，请稍候…');
+      try {
+        const video = await renderSubtitleVideo(clip);
+        const url = URL.createObjectURL(video);
+        const anchor = document.createElement('a');
+        const safeName =
+          clip.text
+            .slice(0, 24)
+            .replace(/[\\/:*?"<>|\s]+/g, '_')
+            .replace(/[。，、！？；：.,!?;:]+$/g, '')
+            .replace(/_+$/g, '') || '字幕视频';
+        anchor.href = url;
+        anchor.download = `${safeName}.mp4`;
+        document.body.appendChild(anchor);
+        anchor.click();
+        anchor.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+        notify(`字幕视频已生成（${(video.size / 1024 / 1024).toFixed(1)} MB）`);
+      } catch (error) {
+        notify(error instanceof Error ? error.message : '视频生成失败', 'error');
+      } finally {
+        setVideoBusyId(null);
+      }
+    },
+    [videoBusyId, notify],
+  );
 
   const handleDelete = useCallback(
     async (clip: Clip) => {
@@ -473,6 +512,9 @@ export default function App() {
             onDownload={download}
             onDelete={(clip) => void handleDelete(clip)}
             onClear={() => void handleClear()}
+            onVideo={(clip) => void exportVideo(clip)}
+            videoReady={videoReady}
+            videoBusyId={videoBusyId}
           />
         </div>
       </main>
