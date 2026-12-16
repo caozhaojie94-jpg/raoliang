@@ -7,7 +7,9 @@ import { LIMITS, listVoices, synthesize } from './edge.mjs';
 import { isPiperAvailable, listPiperVoices, synthesizeOffline } from './piper-tts.mjs';
 import { isSapiAvailable, listSapiVoices, synthesizeSapi } from './system-tts.mjs';
 import { buildCues } from './timeline.mjs';
-import { isVideoAvailable, renderSubtitleVideo } from './video.mjs';
+import { isVideoAvailable, renderSubtitleVideo, transcodeToMp3 } from './video.mjs';
+import { embedMp3Lyrics, toLrc, toSrt } from './lyrics.mjs';
+import { createZip } from './zip.mjs';
 
 async function synthesizeLocal({ text, voice, rate }) {
   if (await isPiperAvailable()) return synthesizeOffline({ text, voice, rate });
@@ -288,6 +290,95 @@ async function handleVideo(req, res) {
   }
 }
 
+function cleanCues(list) {
+  return Array.isArray(list)
+    ? list.filter(
+        (c) =>
+          c &&
+          typeof c.text === 'string' &&
+          c.text.trim() &&
+          Number.isFinite(c.start) &&
+          Number.isFinite(c.end) &&
+          c.end > c.start,
+      )
+    : [];
+}
+
+function fileBase(text) {
+  const base = String(text || '')
+    .replace(/[\\/:*?"<>|\r\n\t]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 30)
+    .replace(/[。，、！？；：.,!?;:]+$/g, '')
+    .replace(/\s+$/g, '');
+  return base || '绕梁语音';
+}
+
+/**
+ * Lyrics package: a zip with <name>.mp3 (USLT + SYLT lyrics embedded),
+ * <name>.lrc (scrolling lyrics for music players) and <name>.srt.
+ */
+async function handleLyrics(req, res) {
+  let payload;
+  try {
+    payload = JSON.parse(await readBody(req, 96 * 1024 * 1024));
+  } catch (error) {
+    const status = error?.status ?? 400;
+    sendJson(res, status, { error: status === 413 ? '音频太大，无法导出歌词' : '请求格式不正确' });
+    return;
+  }
+
+  const audio = typeof payload?.audio === 'string' ? Buffer.from(payload.audio, 'base64') : Buffer.alloc(0);
+  if (!audio.length) {
+    sendJson(res, 400, { error: '缺少音频数据' });
+    return;
+  }
+
+  const text = typeof payload?.text === 'string' ? payload.text : '';
+  let cues = cleanCues(payload?.cues);
+  const durationMs = Number(payload?.durationMs) || 0;
+  if (!cues.length) {
+    cues = buildCues({ text, durationMs, words: null }).cues;
+    if (!cues.length) {
+      sendJson(res, 400, { error: '缺少文本或时长，无法生成歌词' });
+      return;
+    }
+  }
+
+  const started = Date.now();
+  try {
+    const mime = typeof payload?.mime === 'string' ? payload.mime : '';
+    const isWav = /wav|wave/i.test(mime) || audio.subarray(0, 4).toString('latin1') === 'RIFF';
+    const base = fileBase(payload?.name || text || '绕梁语音');
+
+    const mp3 = isWav ? await transcodeToMp3(audio) : audio;
+    const tagged = embedMp3Lyrics(mp3, { title: base, cues });
+    const lrc = toLrc(cues, { title: base });
+    const srt = toSrt(cues);
+
+    const zip = createZip([
+      { name: `${base}.mp3`, data: tagged },
+      { name: `${base}.lrc`, data: Buffer.from(lrc, 'utf8') },
+      { name: `${base}.srt`, data: Buffer.from(srt, 'utf8') },
+    ]);
+
+    res.writeHead(200, {
+      'Content-Type': 'application/zip',
+      'Content-Length': zip.length,
+      'Cache-Control': 'no-store',
+      'X-Lyrics-Cues': String(cues.length),
+      'X-Lyrics-Ms': String(Date.now() - started),
+    });
+    res.end(zip);
+    console.log(`[lyrics] ${cues.length} cues, ${isWav ? 'wav->mp3, ' : ''}${(audio.length / 1024).toFixed(0)} KB audio -> ${(zip.length / 1024).toFixed(0)} KB zip in ${Date.now() - started} ms`);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.error('[lyrics] failed:', message);
+    sendJson(res, 500, { error: '歌词导出失败', detail: message });
+  }
+}
+
 async function serveStatic(req, res, distDir) {
   const urlPath = decodeURIComponent((req.url ?? '/').split('?')[0]);
   const candidate = path.join(distDir, urlPath === '/' ? 'index.html' : urlPath);
@@ -341,7 +432,7 @@ export function createAppServer({ distDir = DEFAULT_DIST, quiet = false } = {}) 
         }
         if (req.method === 'GET' && url === '/api/engines') {
           const piper = await isPiperAvailable();
-          sendJson(res, 200, { edge: true, offline: piper || isSapiAvailable(), video: isVideoAvailable() });
+          sendJson(res, 200, { edge: true, offline: piper || isSapiAvailable(), video: isVideoAvailable(), lyrics: isVideoAvailable() });
           return;
         }
         if (req.method === 'GET' && url === '/api/voices') {
@@ -355,6 +446,10 @@ export function createAppServer({ distDir = DEFAULT_DIST, quiet = false } = {}) 
         }
         if (req.method === 'POST' && url === '/api/video') {
           await handleVideo(req, res);
+          return;
+        }
+        if (req.method === 'POST' && url === '/api/lyrics') {
+          await handleLyrics(req, res);
           return;
         }
         if (url.startsWith('/api/')) {

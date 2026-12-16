@@ -61,6 +61,35 @@ function runFfmpeg(args, cwd, timeoutMs = 300_000) {
   });
 }
 
+/** Convert a WAV buffer to MP3 (needed so lyrics can be embedded in ID3 tags). */
+export async function transcodeToMp3(wav) {
+  if (!isVideoAvailable()) throw new Error('缺少 ffmpeg，无法转换离线音频');
+  let lastError = null;
+  for (const root of scratchRoots()) {
+    let workDir;
+    try {
+      await mkdir(root, { recursive: true });
+      workDir = await mkdtemp(path.join(root, 'job-'));
+    } catch (error) {
+      lastError = error;
+      continue;
+    }
+    try {
+      await writeFile(path.join(workDir, 'in.wav'), wav);
+      await runFfmpeg(['-y', '-hide_banner', '-loglevel', 'error', '-i', 'in.wav', '-codec:a', 'libmp3lame', '-b:a', '128k', 'out.mp3'], workDir);
+      const mp3 = await readFile(path.join(workDir, 'out.mp3'));
+      if (!mp3.length) throw new Error('ffmpeg 输出为空');
+      return mp3;
+    } catch (error) {
+      lastError = error;
+      if (!error?.isWriteFailure) throw error;
+    } finally {
+      void rm(workDir, { recursive: true, force: true });
+    }
+  }
+  throw lastError ?? new Error('音频转换失败');
+}
+
 /**
  * Render an audio buffer into an MP4 with burned-in subtitles.
  * @returns {Promise<Buffer>} mp4 bytes

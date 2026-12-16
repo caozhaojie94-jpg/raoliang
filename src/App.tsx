@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Clip, Engine, Voice } from './lib/types';
-import { cacheKey, fetchEngines, fetchVoices, renderSubtitleVideo, synthesize } from './lib/api';
+import { cacheKey, fetchEngines, fetchVoices, renderLyricsPackage, renderSubtitleVideo, synthesize } from './lib/api';
 import {
   clearClips,
   deleteClip,
@@ -51,6 +51,8 @@ export default function App() {
   const [engine, setEngine] = useState<Engine>(() => readStored(STORAGE_KEYS.engine, 'edge' as Engine, (raw) => (raw === 'offline' ? 'offline' : 'edge')));
   const [offlineReady, setOfflineReady] = useState(false);
   const [videoReady, setVideoReady] = useState(false);
+  const [lyricsReady, setLyricsReady] = useState(false);
+  const [lyricsBusyId, setLyricsBusyId] = useState<string | null>(null);
   const [videoBusyId, setVideoBusyId] = useState<string | null>(null);
   const [voice, setVoice] = useState(() => readStored(STORAGE_KEYS.voice, DEFAULT_VOICE, String));
   const [rate, setRate] = useState(() => readStored(STORAGE_KEYS.rate, 0, (raw) => Number(raw) || 0));
@@ -97,6 +99,7 @@ export default function App() {
     void fetchEngines().then((info) => {
       setOfflineReady(info.offline);
       setVideoReady(Boolean(info.video));
+      setLyricsReady(Boolean(info.lyrics ?? info.video));
     });
   }, []);
 
@@ -341,6 +344,38 @@ export default function App() {
     [videoBusyId, notify],
   );
 
+  /** Export a zip with a lyrics-embedded MP3 plus .lrc / .srt sidecar files. */
+  const exportLyrics = useCallback(
+    async (clip: Clip) => {
+      if (lyricsBusyId) return;
+      setLyricsBusyId(clip.id);
+      notify('正在整理歌词包（MP3 + LRC + SRT）…');
+      try {
+        const zip = await renderLyricsPackage(clip);
+        const url = URL.createObjectURL(zip);
+        const anchor = document.createElement('a');
+        const safeName =
+          clip.text
+            .slice(0, 24)
+            .replace(/[\\/:*?"<>|\s]+/g, '_')
+            .replace(/[。，、！？；：.,!?;:]+$/g, '')
+            .replace(/_+$/g, '') || '绕梁语音';
+        anchor.href = url;
+        anchor.download = `${safeName}-歌词.zip`;
+        document.body.appendChild(anchor);
+        anchor.click();
+        anchor.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+        notify(`歌词包已生成（${(zip.size / 1024).toFixed(0)} KB）：MP3 内嵌歌词 + LRC + SRT`);
+      } catch (error) {
+        notify(error instanceof Error ? error.message : '歌词导出失败', 'error');
+      } finally {
+        setLyricsBusyId(null);
+      }
+    },
+    [lyricsBusyId, notify],
+  );
+
   const handleDelete = useCallback(
     async (clip: Clip) => {
       try {
@@ -515,6 +550,9 @@ export default function App() {
             onVideo={(clip) => void exportVideo(clip)}
             videoReady={videoReady}
             videoBusyId={videoBusyId}
+            onLyrics={(clip) => void exportLyrics(clip)}
+            lyricsReady={lyricsReady}
+            lyricsBusyId={lyricsBusyId}
           />
         </div>
       </main>

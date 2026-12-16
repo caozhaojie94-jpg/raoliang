@@ -124,8 +124,9 @@ function splitTextToLines(text) {
         current = '';
       }
       current += part;
-      if (current.length >= 16) {
-        lines.push(current.trim());
+      const trimmed = current.trim();
+      if (current.length >= 16 || (trimmed.length >= 8 && /[。！？!?…]$/.test(trimmed))) {
+        lines.push(trimmed);
         current = '';
       }
     }
