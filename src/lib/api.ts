@@ -111,6 +111,28 @@ export async function renderLyricMp3(
   return new Blob([buffer], { type: 'audio/mpeg' });
 }
 
+/** Render a portrait MP4 with the subtitle timeline burned into the picture. */
+export async function renderSubtitleVideo(
+  clip: { text: string; duration: number; mime: string; cues?: Cue[]; blob: Blob },
+): Promise<Blob> {
+  const audio = await blobToBase64(clip.blob);
+  const response = await fetch('/api/video', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      audio,
+      mime: clip.mime,
+      text: clip.text,
+      durationMs: Math.round((clip.duration || 0) * 1000),
+      cues: clip.cues ?? [],
+    }),
+  });
+  if (!response.ok) throw new Error(await readError(response));
+  const buffer = await response.arrayBuffer();
+  if (!buffer.byteLength) throw new Error('视频服务返回了空文件');
+  return new Blob([buffer], { type: 'video/mp4' });
+}
+
 /** Stable cache key for a (text, engine, voice, rate) tuple. */
 export async function cacheKey(text: string, voice: string, rate: number, engine: Engine): Promise<string> {
   const raw = `${engine}|${voice}|${rate}|${text}`;

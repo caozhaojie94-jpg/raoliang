@@ -2,7 +2,7 @@
   "name": "tts-loop-player",
   "productName": "绕梁",
   "private": true,
-  "version": "1.4.0",
+  "version": "1.5.0",
   "type": "module",
   "main": "electron/main.mjs",
   "description": "文本转语音、循环播放、本地保存历史的桌面小工具（Edge TTS）。",

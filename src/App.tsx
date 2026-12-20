@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Clip, Engine, Voice } from './lib/types';
-import { cacheKey, fetchEngines, fetchVoices, renderLyricMp3, synthesize } from './lib/api';
+import { cacheKey, fetchEngines, fetchVoices, renderLyricMp3, renderSubtitleVideo, synthesize } from './lib/api';
 import { clipCues } from './lib/cues';
 import { getDesktop } from './lib/desktop';
 import {
@@ -54,6 +54,8 @@ export default function App() {
   const [offlineReady, setOfflineReady] = useState(false);
   const [subtitleEnabled, setSubtitleEnabled] = useState(false);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
+  const [videoReady, setVideoReady] = useState(false);
+  const [videoBusyId, setVideoBusyId] = useState<string | null>(null);
   const [voice, setVoice] = useState(() => readStored(STORAGE_KEYS.voice, DEFAULT_VOICE, String));
   const [rate, setRate] = useState(() => readStored(STORAGE_KEYS.rate, 0, (raw) => Number(raw) || 0));
   const [loop, setLoop] = useState(() => readStored(STORAGE_KEYS.loop, true, (raw) => raw !== 'false'));
@@ -98,6 +100,7 @@ export default function App() {
   useEffect(() => {
     void fetchEngines().then((info) => {
       setOfflineReady(info.offline);
+      setVideoReady(Boolean(info.video));
     });
   }, []);
 
@@ -387,6 +390,38 @@ export default function App() {
     [downloadingId, notify],
   );
 
+  /** Export a portrait MP4 with burned-in subtitles (plays anywhere, incl. WeChat). */
+  const exportVideo = useCallback(
+    async (clip: Clip) => {
+      if (videoBusyId) return;
+      setVideoBusyId(clip.id);
+      notify('正在生成带字幕的视频，请稍候…');
+      try {
+        const video = await renderSubtitleVideo(clip);
+        const url = URL.createObjectURL(video);
+        const anchor = document.createElement('a');
+        const safeName =
+          clip.text
+            .slice(0, 24)
+            .replace(/[\\/:*?"<>|\s]+/g, '_')
+            .replace(/[。，、！？；：.,!?;:]+$/g, '')
+            .replace(/_+$/g, '') || '字幕视频';
+        anchor.href = url;
+        anchor.download = `${safeName}-字幕视频.mp4`;
+        document.body.appendChild(anchor);
+        anchor.click();
+        anchor.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+        notify(`字幕视频已生成（${(video.size / 1024 / 1024).toFixed(2)} MB），微信/相册里点开就能看到字幕`);
+      } catch (error) {
+        notify(error instanceof Error ? error.message : '视频生成失败', 'error');
+      } finally {
+        setVideoBusyId(null);
+      }
+    },
+    [videoBusyId, notify],
+  );
+
   const handleDelete = useCallback(
     async (clip: Clip) => {
       try {
@@ -569,6 +604,9 @@ export default function App() {
             onDownload={download}
             onDelete={(clip) => void handleDelete(clip)}
             onClear={() => void handleClear()}
+            onVideo={(clip) => void exportVideo(clip)}
+            videoReady={videoReady}
+            videoBusyId={videoBusyId}
           />
         </div>
       </main>
