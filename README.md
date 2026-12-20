@@ -22,8 +22,8 @@
 | 历史音频 | 存在 IndexedDB，可搜索、重播、下载、删除；相同文本自动复用缓存 |
 | 外观 | 跟随系统 / 浅色 / 深色，右上角切换，记住选择 |
 | 托盘 | 关闭窗口最小化到托盘、右键退出 |
-| 字幕视频 | 历史音频每行多一个字幕按钮：导出 720×1280 竖屏 MP4，字幕烧录在画面里，手机相册/微信直接能看（在线按词对齐，离线按句估算） |
-| 歌词导出 | 再点音符按钮：导出 `-歌词.zip`，里面有带内嵌歌词（USLT + SYLT）的 MP3、同名 `.lrc`（安卓音乐播放器滚动歌词）和 `.srt`（VLC / PotPlayer 字幕） |
+| 带歌词的 MP3 | 历史里点下载得到一个 `.mp3`：ID3v2.4 写入标题、封面、同步歌词（SYLT）+ 普通歌词（USLT），放进手机音乐播放器就能边听边看同步歌词（Poweramp、Musicolet、椒盐音乐、iOS 音乐等） |
+| 桌面字幕 | 播放时桌面悬浮一层透明字幕窗，跟着声音逐句显示；默认锁定鼠标穿透，主界面「桌面字幕」或托盘菜单「解锁调整」后可拖动、右键调字号，10 秒不操作自动锁定 |
 
 ## 下载
 
@@ -49,25 +49,28 @@ pnpm piper        # 下载 piper.exe + zh_CN-huayan 模型到 vendor/piper
 
 没有 `vendor/piper` 时，离线模式会自动回退到 Windows 自带的 SAPI 语音（慧慧），功能可用但音质一般。
 
-导出字幕视频需要 ffmpeg（约 105 MB，同样不进 Git）：
+把离线音色的 WAV 转成带歌词的 MP3 需要 ffmpeg（约 105 MB，同样不进 Git）：
 
 ```bash
 pnpm ffmpeg       # 下载 ffmpeg.exe 到 vendor/ffmpeg
 ```
 
-没有它时历史里不会出现字幕按钮，其余功能不受影响。
+没有它时，在线音色的下载不受影响；离线 WAV 下载会提示缺少组件。
 
 ## 项目结构
 
 ```
-electron/        Electron 主进程：窗口、托盘、本地服务、日志
-server/          本地 HTTP 服务：/api/tts、/api/voices、/api/engines
-  edge.mjs        在线语音：Edge Read Aloud，长文本分片
+electron/        Electron 主进程：窗口、托盘、本地服务、日志、桌面字幕窗
+  subtitle-preload.cjs  桌面字幕窗的 preload
+server/          本地 HTTP 服务：/api/tts、/api/voices、/api/engines、/api/lyrics
+  edge.mjs        在线语音：Edge Read Aloud，长文本分片 + 词级时间戳
   piper-tts.mjs   离线语音：Piper，处理中文路径 / stdout 文本模式等坑
   system-tts.mjs  SAPI 兜底
   timeline.mjs    字幕时间轴：词边界 → 分句字幕；无时间戳时按字数估算
-  video.mjs       调 ffmpeg 把字幕烧进 720×1280 MP4
+  lyrics.mjs      ID3v2.4 歌词/封面写入（USLT + SYLT + APIC）
+  video.mjs       ffmpeg 转码（WAV→MP3）与旧的烧录字幕视频
 src/             React 界面（无 UI 框架，手写 iOS 风格 CSS）
+public/subtitle.html  桌面字幕窗的页面（透明背景 + 逐句同步）
 scripts/         dev / e2e / 健康检查 / 图标生成 / 离线引擎下载
 brand, public, build  图标与品牌资源
 ```

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Clip } from '../lib/types';
 import { formatBytes, formatDate, formatDuration, rateLabel } from '../lib/format';
-import { DownloadIcon, FileAudioIcon, LyricsIcon, PauseIcon, PlayIcon, SearchIcon, SubtitleIcon, TrashIcon } from './Icons';
+import { DownloadIcon, FileAudioIcon, PauseIcon, PlayIcon, SearchIcon, TrashIcon } from './Icons';
 
 interface HistoryListProps {
   clips: Clip[];
@@ -12,12 +12,6 @@ interface HistoryListProps {
   onDownload: (clip: Clip) => void;
   onDelete: (clip: Clip) => void;
   onClear: () => void;
-  onVideo: (clip: Clip) => void;
-  videoReady: boolean;
-  videoBusyId: string | null;
-  onLyrics: (clip: Clip) => void;
-  lyricsReady: boolean;
-  lyricsBusyId: string | null;
 }
 
 export function HistoryList({
@@ -29,12 +23,6 @@ export function HistoryList({
   onDownload,
   onDelete,
   onClear,
-  onVideo,
-  videoReady,
-  videoBusyId,
-  onLyrics,
-  lyricsReady,
-  lyricsBusyId,
 }: HistoryListProps) {
   const [query, setQuery] = useState('');
   const [confirmClear, setConfirmClear] = useState(false);
@@ -121,29 +109,7 @@ export function HistoryList({
               </button>
 
               <div className="clip__actions">
-                {lyricsReady && (
-                  <button
-                    type="button"
-                    onClick={() => onLyrics(clip)}
-                    disabled={Boolean(lyricsBusyId || videoBusyId)}
-                    aria-label="导出歌词包"
-                    title={lyricsBusyId === clip.id ? '正在生成歌词包…' : '导出歌词包：MP3 内嵌歌词 + LRC + SRT'}
-                  >
-                    <LyricsIcon size={17} />
-                  </button>
-                )}
-                {videoReady && (
-                  <button
-                    type="button"
-                    onClick={() => onVideo(clip)}
-                    disabled={Boolean(videoBusyId || lyricsBusyId)}
-                    aria-label="导出字幕视频"
-                    title={videoBusyId === clip.id ? '正在生成字幕视频…' : '导出带字幕的 MP4 视频'}
-                  >
-                    <SubtitleIcon size={17} />
-                  </button>
-                )}
-                <button type="button" onClick={() => onDownload(clip)} aria-label="下载" title="下载 MP3">
+                <button type="button" onClick={() => onDownload(clip)} aria-label="下载带歌词的 MP3" title="下载带歌词的 MP3（一个文件，音乐播放器里显示同步歌词）">
                   <DownloadIcon size={17} />
                 </button>
                 <button type="button" onClick={() => onDelete(clip)} aria-label="删除" title="删除">

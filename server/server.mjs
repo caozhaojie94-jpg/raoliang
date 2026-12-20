@@ -1,6 +1,6 @@
 import http from 'node:http';
 import { createReadStream } from 'node:fs';
-import { stat } from 'node:fs/promises';
+import { stat, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { LIMITS, listVoices, synthesize } from './edge.mjs';
@@ -8,8 +8,7 @@ import { isPiperAvailable, listPiperVoices, synthesizeOffline } from './piper-tt
 import { isSapiAvailable, listSapiVoices, synthesizeSapi } from './system-tts.mjs';
 import { buildCues } from './timeline.mjs';
 import { isVideoAvailable, renderSubtitleVideo, transcodeToMp3 } from './video.mjs';
-import { embedMp3Lyrics, toLrc, toSrt } from './lyrics.mjs';
-import { createZip } from './zip.mjs';
+import { embedMp3Lyrics } from './lyrics.mjs';
 
 async function synthesizeLocal({ text, voice, rate }) {
   if (await isPiperAvailable()) return synthesizeOffline({ text, voice, rate });
@@ -21,6 +20,18 @@ const DEFAULT_DIST = path.resolve(__dirname, '..', 'dist');
 
 const MAX_BODY_BYTES = 1024 * 1024;
 const SYNTH_TIMEOUT_MS = 150_000;
+
+/** Album art for downloaded songs: the app icon shipped in dist/icons. */
+let coverCache;
+async function loadCover() {
+  if (coverCache !== undefined) return coverCache;
+  try {
+    coverCache = await readFile(path.join(DEFAULT_DIST, 'icons', 'icon-512.png'));
+  } catch {
+    coverCache = null;
+  }
+  return coverCache;
+}
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -316,8 +327,9 @@ function fileBase(text) {
 }
 
 /**
- * Lyrics package: a zip with <name>.mp3 (USLT + SYLT lyrics embedded),
- * <name>.lrc (scrolling lyrics for music players) and <name>.srt.
+ * Downloadable "song": a single MP3 with title / artist / cover and
+ * synchronized lyrics (ID3v2.4 SYLT + USLT) embedded. WAV clips are
+ * transcoded to MP3 first.
  */
 async function handleLyrics(req, res) {
   let payload;
@@ -353,29 +365,22 @@ async function handleLyrics(req, res) {
     const base = fileBase(payload?.name || text || '绕梁语音');
 
     const mp3 = isWav ? await transcodeToMp3(audio) : audio;
-    const tagged = embedMp3Lyrics(mp3, { title: base, cues });
-    const lrc = toLrc(cues, { title: base });
-    const srt = toSrt(cues);
-
-    const zip = createZip([
-      { name: `${base}.mp3`, data: tagged },
-      { name: `${base}.lrc`, data: Buffer.from(lrc, 'utf8') },
-      { name: `${base}.srt`, data: Buffer.from(srt, 'utf8') },
-    ]);
+    const cover = await loadCover();
+    const tagged = embedMp3Lyrics(mp3, { title: base, cues, cover: cover ?? undefined });
 
     res.writeHead(200, {
-      'Content-Type': 'application/zip',
-      'Content-Length': zip.length,
+      'Content-Type': 'audio/mpeg',
+      'Content-Length': tagged.length,
       'Cache-Control': 'no-store',
       'X-Lyrics-Cues': String(cues.length),
       'X-Lyrics-Ms': String(Date.now() - started),
     });
-    res.end(zip);
-    console.log(`[lyrics] ${cues.length} cues, ${isWav ? 'wav->mp3, ' : ''}${(audio.length / 1024).toFixed(0)} KB audio -> ${(zip.length / 1024).toFixed(0)} KB zip in ${Date.now() - started} ms`);
+    res.end(tagged);
+    console.log(`[song] ${cues.length} cues, ${isWav ? 'wav->mp3, ' : ''}${(audio.length / 1024).toFixed(0)} KB audio -> ${(tagged.length / 1024).toFixed(0)} KB mp3 in ${Date.now() - started} ms`);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    console.error('[lyrics] failed:', message);
-    sendJson(res, 500, { error: '歌词导出失败', detail: message });
+    console.error('[song] failed:', message);
+    sendJson(res, 500, { error: '带歌词的 MP3 生成失败', detail: message });
   }
 }
 

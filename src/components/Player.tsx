@@ -1,6 +1,6 @@
 import type { Clip } from '../lib/types';
 import { formatDuration, rateLabel } from '../lib/format';
-import { DownloadIcon, LoopIcon, PauseIcon, PlayIcon } from './Icons';
+import { DownloadIcon, LoopIcon, PauseIcon, PlayIcon, SubtitleIcon } from './Icons';
 import { Switch } from './Switch';
 
 interface PlayerProps {
@@ -15,6 +15,11 @@ interface PlayerProps {
   onLoopChange: (loop: boolean) => void;
   onDownload: () => void;
   onReuseText: () => void;
+  subtitleAvailable?: boolean;
+  subtitleEnabled?: boolean;
+  onSubtitleToggle?: () => void;
+  onSubtitleUnlock?: () => void;
+  downloading?: boolean;
 }
 
 const BAR_HEIGHTS = [38, 66, 100, 54, 78, 34, 58, 86, 46];
@@ -31,6 +36,11 @@ export function Player({
   onLoopChange,
   onDownload,
   onReuseText,
+  subtitleAvailable = false,
+  subtitleEnabled = false,
+  onSubtitleToggle,
+  onSubtitleUnlock,
+  downloading = false,
 }: PlayerProps) {
   const total = duration || clip?.duration || 0;
   const percent = total > 0 ? Math.min(100, (time / total) * 100) : 0;
@@ -104,9 +114,30 @@ export function Player({
           {playing ? <PauseIcon size={26} /> : <PlayIcon size={26} />}
         </button>
 
-        <button type="button" className="icon-button" onClick={onDownload} aria-label="下载音频" title="下载 MP3">
+        <button
+          type="button"
+          className="icon-button"
+          onClick={onDownload}
+          disabled={downloading}
+          aria-label="下载带歌词的 MP3"
+          title={downloading ? '正在生成带歌词的 MP3…' : '下载带歌词的 MP3（一个文件，音乐播放器里显示同步歌词）'}
+        >
           <DownloadIcon />
         </button>
+
+        {subtitleAvailable && (
+          <button
+            type="button"
+            className="icon-button"
+            data-on={subtitleEnabled}
+            aria-pressed={subtitleEnabled}
+            aria-label="桌面字幕"
+            title={subtitleEnabled ? '桌面字幕：已开启（点击关闭）' : '桌面字幕：点击开启'}
+            onClick={onSubtitleToggle}
+          >
+            <SubtitleIcon />
+          </button>
+        )}
       </div>
 
       <div className="player__foot">
@@ -117,9 +148,21 @@ export function Player({
             <em>{loop ? '单曲无缝重播' : '播完自动停止'}</em>
           </div>
         </div>
-        <button type="button" className="text-button" onClick={onReuseText}>
-          编辑文本
-        </button>
+        <div className="player__links">
+          {subtitleEnabled && subtitleAvailable && (
+            <button
+              type="button"
+              className="text-button"
+              onClick={onSubtitleUnlock}
+              title="解锁 10 秒：可拖动字幕窗，右键调字号；不操作会自动重新锁定"
+            >
+              解锁字幕窗
+            </button>
+          )}
+          <button type="button" className="text-button" onClick={onReuseText}>
+            编辑文本
+          </button>
+        </div>
       </div>
     </section>
   );

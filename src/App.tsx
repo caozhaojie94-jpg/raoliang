@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Clip, Engine, Voice } from './lib/types';
-import { cacheKey, fetchEngines, fetchVoices, renderLyricsPackage, renderSubtitleVideo, synthesize } from './lib/api';
+import { cacheKey, fetchEngines, fetchVoices, renderLyricMp3, synthesize } from './lib/api';
+import { clipCues } from './lib/cues';
+import { getDesktop } from './lib/desktop';
 import {
   clearClips,
   deleteClip,
@@ -50,10 +52,8 @@ export default function App() {
   const [theme, setTheme] = useState<ThemeMode>(readTheme);
   const [engine, setEngine] = useState<Engine>(() => readStored(STORAGE_KEYS.engine, 'edge' as Engine, (raw) => (raw === 'offline' ? 'offline' : 'edge')));
   const [offlineReady, setOfflineReady] = useState(false);
-  const [videoReady, setVideoReady] = useState(false);
-  const [lyricsReady, setLyricsReady] = useState(false);
-  const [lyricsBusyId, setLyricsBusyId] = useState<string | null>(null);
-  const [videoBusyId, setVideoBusyId] = useState<string | null>(null);
+  const [subtitleEnabled, setSubtitleEnabled] = useState(false);
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [voice, setVoice] = useState(() => readStored(STORAGE_KEYS.voice, DEFAULT_VOICE, String));
   const [rate, setRate] = useState(() => readStored(STORAGE_KEYS.rate, 0, (raw) => Number(raw) || 0));
   const [loop, setLoop] = useState(() => readStored(STORAGE_KEYS.loop, true, (raw) => raw !== 'false'));
@@ -98,10 +98,66 @@ export default function App() {
   useEffect(() => {
     void fetchEngines().then((info) => {
       setOfflineReady(info.offline);
-      setVideoReady(Boolean(info.video));
-      setLyricsReady(Boolean(info.lyrics ?? info.video));
     });
   }, []);
+
+  /* ---------- desktop subtitle window ---------- */
+
+  useEffect(() => {
+    const desktop = getDesktop();
+    if (!desktop?.getSubtitleState) return;
+    let cancelled = false;
+    void desktop.getSubtitleState().then((state) => {
+      if (!cancelled) setSubtitleEnabled(Boolean(state?.enabled));
+    });
+    const off = desktop.onSubtitleState?.((state) => setSubtitleEnabled(Boolean(state?.enabled)));
+    return () => {
+      cancelled = true;
+      off?.();
+    };
+  }, []);
+
+  const toggleSubtitle = useCallback(async () => {
+    const desktop = getDesktop();
+    if (!desktop?.toggleSubtitle) return;
+    try {
+      const state = await desktop.toggleSubtitle();
+      setSubtitleEnabled(Boolean(state?.enabled));
+    } catch {
+      notify('桌面字幕切换失败', 'error');
+    }
+  }, [notify]);
+
+  const unlockSubtitle = useCallback(async () => {
+    const desktop = getDesktop();
+    if (!desktop?.unlockSubtitle) return;
+    try {
+      await desktop.unlockSubtitle();
+    } catch {
+      /* ignore */
+    }
+  }, []);
+
+  useEffect(() => {
+    const desktop = getDesktop();
+    if (!desktop?.sendSubtitleClip || !subtitleEnabled) return;
+    desktop.sendSubtitleClip({
+      clipId: current?.id ?? null,
+      cues: clipCues(current),
+      durationMs: Math.round((duration || current?.duration || 0) * 1000),
+    });
+  }, [subtitleEnabled, current, duration]);
+
+  useEffect(() => {
+    const desktop = getDesktop();
+    if (!desktop?.sendSubtitleTime || !subtitleEnabled) return;
+    desktop.sendSubtitleTime({
+      timeMs: Math.round(time * 1000),
+      playing,
+      loop,
+      durationMs: Math.round((duration || current?.duration || 0) * 1000),
+    });
+  }, [subtitleEnabled, time, playing, loop, duration, current]);
 
   useEffect(() => {
     let cancelled = false;
@@ -299,60 +355,15 @@ export default function App() {
     [voices],
   );
 
-  const download = useCallback((clip: Clip) => {
-    const url = URL.createObjectURL(clip.blob);
-    const anchor = document.createElement('a');
-    const safeName = clip.text.slice(0, 24).replace(/[\\/:*?"<>|\s]+/g, '_') || '语音';
-    const ext = clip.mime.includes('wav') ? 'wav' : 'mp3';
-    anchor.href = url;
-    anchor.download = `${safeName}.${ext}`;
-    document.body.appendChild(anchor);
-    anchor.click();
-    anchor.remove();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1500);
-  }, []);
-
-  /** Render a portrait MP4 with burned-in subtitles and save it. */
-  const exportVideo = useCallback(
+  /** Download a single MP3 with title, cover and synced lyrics embedded. */
+  const download = useCallback(
     async (clip: Clip) => {
-      if (videoBusyId) return;
-      setVideoBusyId(clip.id);
-      notify('正在生成字幕视频，请稍候…');
+      if (downloadingId) return;
+      setDownloadingId(clip.id);
+      notify('正在生成带歌词的 MP3…');
       try {
-        const video = await renderSubtitleVideo(clip);
-        const url = URL.createObjectURL(video);
-        const anchor = document.createElement('a');
-        const safeName =
-          clip.text
-            .slice(0, 24)
-            .replace(/[\\/:*?"<>|\s]+/g, '_')
-            .replace(/[。，、！？；：.,!?;:]+$/g, '')
-            .replace(/_+$/g, '') || '字幕视频';
-        anchor.href = url;
-        anchor.download = `${safeName}.mp4`;
-        document.body.appendChild(anchor);
-        anchor.click();
-        anchor.remove();
-        window.setTimeout(() => URL.revokeObjectURL(url), 5000);
-        notify(`字幕视频已生成（${(video.size / 1024 / 1024).toFixed(1)} MB）`);
-      } catch (error) {
-        notify(error instanceof Error ? error.message : '视频生成失败', 'error');
-      } finally {
-        setVideoBusyId(null);
-      }
-    },
-    [videoBusyId, notify],
-  );
-
-  /** Export a zip with a lyrics-embedded MP3 plus .lrc / .srt sidecar files. */
-  const exportLyrics = useCallback(
-    async (clip: Clip) => {
-      if (lyricsBusyId) return;
-      setLyricsBusyId(clip.id);
-      notify('正在整理歌词包（MP3 + LRC + SRT）…');
-      try {
-        const zip = await renderLyricsPackage(clip);
-        const url = URL.createObjectURL(zip);
+        const file = await renderLyricMp3(clip);
+        const url = URL.createObjectURL(file);
         const anchor = document.createElement('a');
         const safeName =
           clip.text
@@ -361,19 +372,19 @@ export default function App() {
             .replace(/[。，、！？；：.,!?;:]+$/g, '')
             .replace(/_+$/g, '') || '绕梁语音';
         anchor.href = url;
-        anchor.download = `${safeName}-歌词.zip`;
+        anchor.download = `${safeName}.mp3`;
         document.body.appendChild(anchor);
         anchor.click();
         anchor.remove();
         window.setTimeout(() => URL.revokeObjectURL(url), 5000);
-        notify(`歌词包已生成（${(zip.size / 1024).toFixed(0)} KB）：MP3 内嵌歌词 + LRC + SRT`);
+        notify(`已下载 ${safeName}.mp3 · 用音乐播放器打开即可看到同步歌词`);
       } catch (error) {
-        notify(error instanceof Error ? error.message : '歌词导出失败', 'error');
+        notify(error instanceof Error ? error.message : '下载失败，请稍后重试', 'error');
       } finally {
-        setLyricsBusyId(null);
+        setDownloadingId(null);
       }
     },
-    [lyricsBusyId, notify],
+    [downloadingId, notify],
   );
 
   const handleDelete = useCallback(
@@ -534,8 +545,13 @@ export default function App() {
             onToggle={togglePlay}
             onSeek={seek}
             onLoopChange={setLoop}
-            onDownload={() => current && download(current)}
+            onDownload={() => current && void download(current)}
             onReuseText={reuseText}
+            subtitleAvailable={Boolean(getDesktop()?.toggleSubtitle)}
+            subtitleEnabled={subtitleEnabled}
+            onSubtitleToggle={() => void toggleSubtitle()}
+            onSubtitleUnlock={() => void unlockSubtitle()}
+            downloading={Boolean(downloadingId && current && downloadingId === current.id)}
           />
 
           <HistoryList
@@ -547,12 +563,6 @@ export default function App() {
             onDownload={download}
             onDelete={(clip) => void handleDelete(clip)}
             onClear={() => void handleClear()}
-            onVideo={(clip) => void exportVideo(clip)}
-            videoReady={videoReady}
-            videoBusyId={videoBusyId}
-            onLyrics={(clip) => void exportLyrics(clip)}
-            lyricsReady={lyricsReady}
-            lyricsBusyId={lyricsBusyId}
           />
         </div>
       </main>

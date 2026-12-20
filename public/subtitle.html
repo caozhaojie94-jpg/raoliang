@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>绕梁 · 桌面字幕</title>
+    <style>
+      :root {
+        --fs: 40px;
+      }
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: transparent;
+        overflow: hidden;
+        user-select: none;
+        -webkit-user-select: none;
+      }
+      body {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-family: 'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', sans-serif;
+        box-sizing: border-box;
+      }
+      #caption {
+        margin: 0 26px;
+        max-width: calc(100% - 52px);
+        font-size: var(--fs);
+        line-height: 1.32;
+        font-weight: 700;
+        color: #ffffff;
+        text-align: center;
+        letter-spacing: 0.02em;
+        word-break: break-word;
+        text-shadow:
+          0 0 2px rgba(0, 0, 0, 0.95),
+          0 2px 6px rgba(0, 0, 0, 0.85),
+          0 0 16px rgba(0, 0, 0, 0.6);
+        -webkit-text-stroke: 1px rgba(0, 0, 0, 0.45);
+        transition: opacity 0.16s ease, color 0.16s ease;
+      }
+      #caption.idle {
+        color: rgba(255, 255, 255, 0.5);
+        font-weight: 500;
+        font-size: calc(var(--fs) * 0.6);
+        -webkit-text-stroke: 0;
+      }
+      body.paused #caption:not(.idle) {
+        opacity: 0.86;
+      }
+      body.unlocked {
+        outline: 1.5px dashed rgba(255, 255, 255, 0.55);
+        outline-offset: -3px;
+        border-radius: 10px;
+      }
+      body.dragging {
+        cursor: grabbing;
+      }
+      body.unlocked #caption {
+        cursor: grab;
+      }
+      #tip {
+        position: absolute;
+        top: 6px;
+        left: 0;
+        right: 0;
+        text-align: center;
+        font-size: 11px;
+        color: rgba(255, 255, 255, 0.7);
+        text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
+        opacity: 0;
+        transition: opacity 0.2s ease;
+        pointer-events: none;
+      }
+      body.unlocked #tip {
+        opacity: 0.9;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="tip">拖动移动 · 右键调字号/锁定 · 10 秒不操作自动锁定</div>
+    <div id="caption" class="idle">暂无字幕</div>
+    <script>
+      (() => {
+        const caption = document.getElementById('caption');
+        const subtitle = window.subtitle;
+        if (!subtitle) {
+          caption.textContent = '桌面字幕仅在自己的桌面窗口里工作';
+          return;
+        }
+
+        const state = {
+          cues: [],
+          durationMs: 0,
+          timeMs: 0,
+          playing: false,
+          loop: true,
+          at: performance.now(),
+          locked: true,
+          fontSize: 40,
+        };
+        let lastText = null;
+
+        function applyState(next) {
+          if (!next) return;
+          state.locked = Boolean(next.locked);
+          if (Number.isFinite(next.fontSize)) state.fontSize = next.fontSize;
+          document.documentElement.style.setProperty('--fs', state.fontSize + 'px');
+          document.body.classList.toggle('unlocked', !state.locked);
+        }
+
+        subtitle.onState(applyState);
+        subtitle.requestState().then(applyState).catch(() => {});
+
+        subtitle.onData((payload) => {
+          if (!payload || typeof payload !== 'object') return;
+          if (payload.type === 'clip') {
+            state.cues = Array.isArray(payload.cues) ? payload.cues : [];
+            state.durationMs = Number(payload.durationMs) || 0;
+          } else if (payload.type === 'time') {
+            state.timeMs = Number(payload.timeMs) || 0;
+            state.playing = Boolean(payload.playing);
+            state.loop = Boolean(payload.loop);
+            if (Number(payload.durationMs)) state.durationMs = payload.durationMs;
+            state.at = performance.now();
+            document.body.classList.toggle('paused', !state.playing);
+          }
+        });
+
+        function nowMs() {
+          let t = state.timeMs;
+          if (state.playing) t += performance.now() - state.at;
+          if (state.durationMs > 0) {
+            if (state.loop) t = t % state.durationMs;
+            else if (t > state.durationMs) t = state.durationMs;
+          }
+          return Math.max(0, t);
+        }
+
+        function findCue(t) {
+          const cues = state.cues;
+          if (!cues.length) return null;
+          let lo = 0;
+          let hi = cues.length - 1;
+          let ans = 0;
+          while (lo <= hi) {
+            const mid = (lo + hi) >> 1;
+            if (cues[mid].start <= t) {
+              ans = mid;
+              lo = mid + 1;
+            } else {
+              hi = mid - 1;
+            }
+          }
+          return cues[ans] || cues[0];
+        }
+
+        function tick() {
+          const cue = findCue(nowMs());
+          const text = cue ? cue.text : '';
+          if (text !== lastText) {
+            lastText = text;
+            caption.textContent = text || '暂无字幕';
+            caption.classList.toggle('idle', !text);
+          }
+          requestAnimationFrame(tick);
+        }
+        requestAnimationFrame(tick);
+
+        /* dragging (only while unlocked) */
+        let dragging = null;
+        document.addEventListener('pointerdown', (event) => {
+          if (state.locked || event.button !== 0) return;
+          dragging = { id: event.pointerId };
+          document.body.classList.add('dragging');
+          try {
+            document.documentElement.setPointerCapture(event.pointerId);
+          } catch {}
+          subtitle.activity();
+          event.preventDefault();
+        });
+        document.addEventListener('pointermove', (event) => {
+          if (!dragging) return;
+          const dx = event.movementX || 0;
+          const dy = event.movementY || 0;
+          if (dx || dy) {
+            subtitle.dragBy(dx, dy);
+            subtitle.activity();
+          }
+        });
+        const endDrag = () => {
+          if (!dragging) return;
+          dragging = null;
+          document.body.classList.remove('dragging');
+        };
+        document.addEventListener('pointerup', endDrag);
+        document.addEventListener('pointercancel', endDrag);
+        document.addEventListener('pointermove', () => subtitle.activity());
+        document.addEventListener('wheel', () => subtitle.activity(), { passive: true });
+
+        document.addEventListener('contextmenu', (event) => {
+          event.preventDefault();
+          if (!state.locked) subtitle.openMenu();
+        });
+      })();
+    </script>
+  </body>
+</html>

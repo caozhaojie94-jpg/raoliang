@@ -22,6 +22,9 @@ vendor/
 开发.cmd
 samples/
 
+# scratch
+_*.mjs
+
 # local runtime data
 .video-tmp/
 .chrome-profile*/

@@ -84,33 +84,12 @@ export async function synthesize(text: string, voice: string, rate: number, engi
   };
 }
 
-/** Ask the local server to burn the subtitle timeline into a portrait MP4. */
-export async function renderSubtitleVideo(
-  clip: { text: string; duration: number; mime: string; cues?: Cue[]; blob: Blob },
-): Promise<Blob> {
-  const audio = await blobToBase64(clip.blob);
-  const response = await fetch('/api/video', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      audio,
-      mime: clip.mime,
-      text: clip.text,
-      durationMs: Math.round((clip.duration || 0) * 1000),
-      cues: clip.cues ?? [],
-    }),
-  });
-  if (!response.ok) throw new Error(await readError(response));
-  const buffer = await response.arrayBuffer();
-  if (!buffer.byteLength) throw new Error('视频服务返回了空文件');
-  return new Blob([buffer], { type: 'video/mp4' });
-}
-
 /**
- * Export a lyrics package (zip): mp3 with embedded USLT/SYLT lyrics,
- * plus .lrc and .srt sidecar files for music players and subtitle players.
+ * Downloadable single-file song: MP3 with title, artist, cover and
+ * synchronized lyrics (ID3v2.4 SYLT + USLT) embedded. WAV clips are
+ * transcoded to MP3 on the server.
  */
-export async function renderLyricsPackage(
+export async function renderLyricMp3(
   clip: { text: string; duration: number; mime: string; cues?: Cue[]; blob: Blob },
 ): Promise<Blob> {
   const audio = await blobToBase64(clip.blob);
@@ -129,7 +108,7 @@ export async function renderLyricsPackage(
   if (!response.ok) throw new Error(await readError(response));
   const buffer = await response.arrayBuffer();
   if (!buffer.byteLength) throw new Error('歌词服务返回了空文件');
-  return new Blob([buffer], { type: 'application/zip' });
+  return new Blob([buffer], { type: 'audio/mpeg' });
 }
 
 /** Stable cache key for a (text, engine, voice, rate) tuple. */
