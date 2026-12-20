@@ -70,7 +70,9 @@ export function Player({
           ))}
         </div>
         <div className="player__meta">
-          <p className="eyebrow">{playing ? '正在播放' : '已暂停'}</p>
+          <p className="eyebrow" data-playing={playing}>
+            {playing ? '正在播放' : '已暂停'}
+          </p>
           <h3 className="player__title" title={clip.text}>
             {clip.text.replace(/\s+/g, ' ').slice(0, 60) || '（空文本）'}
           </h3>

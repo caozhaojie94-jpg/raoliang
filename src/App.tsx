@@ -435,6 +435,12 @@ export default function App() {
 
   return (
     <div className="app">
+      <div className="ambient" aria-hidden="true">
+        <span />
+        <span />
+        <span />
+        <span />
+      </div>
       <header className="topbar">
         <div className="brand">
           <span className="app-icon" aria-hidden="true">

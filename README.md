@@ -27,9 +27,17 @@
 
 ## 下载
 
-到 [Releases](https://github.com/caozhaojie94-jpg/raoliang/releases) 下载 `RaoLiang-*-x64.zip`，解压到任意文件夹（建议英文路径），双击 `绕梁.exe` 即可，不需要安装、不需要 Node。
+到 [Releases](https://github.com/caozhaojie94-jpg/raoliang/releases) 下载 **`绕梁-1.4.0-单文件版.exe`**（约 240 MB）—— 只需要这一个文件：
+
+- 双击它：第一次会出现一个小进度窗，几秒到二十秒内把程序展开到 `%LOCALAPPDATA%\RaoLiang\app` 并自动打开绕梁
+- 以后再双击同一个 exe 就直接打开（不会重复解压）
+- 不需要安装、不需要 Node、不需要解压工具
+
+也提供原来的绿色文件夹版 `RaoLiang-1.4.0-x64.zip`：解压后进目录双击 `绕梁.exe`（需要同目录的 `resources`，不能只拷 exe）。
 
 > 程序没有数字签名，第一次运行 Windows 可能弹「已保护你的电脑」，点 **更多信息 → 仍要运行**。
+>
+> 单文件版是一个 WinForms 小引导器（`launcher/Program.cs`）：把程序包作为资源嵌进 exe，首次运行解压到 `%LOCALAPPDATA%\RaoLiang\app` 再启动。卸载：删掉 `%LOCALAPPDATA%\RaoLiang` 文件夹即可（历史音频在 `%APPDATA%\绕梁`，不受影响）。
 
 ## 从源码运行
 
